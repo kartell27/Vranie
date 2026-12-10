@@ -1,0 +1,105 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: #14532d;
+  color: #fff;
+}
+.center {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.panel {
+  background: #166534;
+  border: 1px solid #22c55e55;
+  border-radius: 12px;
+  padding: 24px;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.panel.wide {
+  width: 560px;
+  max-width: 95vw;
+}
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.row.between {
+  justify-content: space-between;
+}
+h1 {
+  font-size: 24px;
+  margin: 0;
+}
+input, select {
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #22c55e88;
+  background: #052e16;
+  color: #fff;
+  flex: 1;
+}
+button {
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: none;
+  background: #22c55e;
+  color: #052e16;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.error {
+  color: #fca5a5;
+}
+.muted {
+  color: #bbf7d0;
+  opacity: 0.8;
+}
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.item {
+  background: #15803d;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.chat {
+  height: 200px;
+  overflow-y: auto;
+  background: #052e16;
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.card {
+  background: #f8fafc;
+  color: #111;
+  border: 2px solid #94a3b8;
+  border-radius: 6px;
+  min-width: 44px;
+  font-weight: 700;
+}
+.card.selected {
+  border-color: #facc15;
+  background: #fef9c3;
+}
