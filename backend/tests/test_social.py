@@ -124,10 +124,7 @@ def test_friend_hint_flow(db):
     state = games_module.get_state(game.id, db=db, user=users[0])
     assert state["hints"] == {"poll_used": False, "friend_used": False}
 
-    result = social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[0])
-    assert result["friend"] == friend.username
-
-    # второй раз ту же подсказку, отказ
+    # не свой ход: спросить друга нельзя (после хода первого ход у users[1])
     with pytest.raises(HTTPException) as err:
         social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[0])
     assert err.value.status_code == 409
@@ -136,6 +133,14 @@ def test_friend_hint_flow(db):
     with pytest.raises(HTTPException) as err:
         social.ask_friend(game.id, social.AskRequest(username="nobody_xyz"), db=db, user=users[1])
     assert err.value.status_code == 404
+
+    result = social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[1])
+    assert result["friend"] == friend.username
+
+    # второй раз ту же подсказку, отказ
+    with pytest.raises(HTTPException) as err:
+        social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[1])
+    assert err.value.status_code == 409
 
     # входящие у друга: есть запрос, не отвечен
     inbox = social.inbox(db=db, user=friend)
@@ -151,10 +156,10 @@ def test_friend_hint_flow(db):
     assert err.value.status_code == 409
 
     # ответ пришёл спрашивавшему
-    inbox = social.inbox(db=db, user=users[0])
+    inbox = social.inbox(db=db, user=users[1])
     answer = next(m for m in inbox if m["kind"] == "hint_reply")
     assert answer["body"] == "не верю"
 
     # флаг подсказки в состоянии партии
-    state = games_module.get_state(game.id, db=db, user=users[0])
+    state = games_module.get_state(game.id, db=db, user=users[1])
     assert state["hints"]["friend_used"] is True

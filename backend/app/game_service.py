@@ -294,7 +294,15 @@ def continue_move(
             _log(db, game_id, "player_out", user_id=player.user_id)
 
     _pass_turn(db, game, user_id)
-    _log(db, game_id, "move_continued", user_id=user_id, claim_size=len(card_ids), card_ids=card_ids)
+    _log(
+        db,
+        game_id,
+        "move_continued",
+        user_id=user_id,
+        claim_rank_id=game.claim_rank_id,
+        claim_size=len(card_ids),
+        card_ids=card_ids,
+    )
     _sweep_zero_card_players(db, game)
     _maybe_finish(db, game)
     db.flush()
@@ -369,7 +377,8 @@ def leave_game(db: Session, game_id: int, user_id: int) -> None:
     if player.status == "left":
         raise GameError("already left", 409)
     if game.status == "finished":
-        raise GameError("game is finished", 409)
+        # партия кончилась: выходить не из чего, это не ошибка
+        return
 
     player.status = "left"
     for hand in db.query(models.Hand).filter_by(game_id=game_id, user_id=user_id).all():

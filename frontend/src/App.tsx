@@ -477,7 +477,13 @@ function GameTable({ id, me, mode, onExit }: any) {
   const [rank, setRank] = useState(8);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const logRef = useRef<HTMLDivElement>(null);
   const spectator = mode === "spectator";
+
+  // лог прокручиваем к последней строке
+  useEffect(() => {
+    logRef.current?.scrollTo(0, logRef.current.scrollHeight);
+  }, [state?.log]);
 
   useEffect(() => {
     const load = () => {
@@ -518,6 +524,9 @@ function GameTable({ id, me, mode, onExit }: any) {
   const exit = () => {
     if (spectator) {
       api(`/games/${id}/spectate`, { method: "DELETE" }).finally(onExit);
+    } else if (state?.status === "finished") {
+      // партия кончилась: серверу выход сообщать не нужно
+      onExit();
     } else {
       act("/leave");
     }
@@ -604,6 +613,14 @@ function GameTable({ id, me, mode, onExit }: any) {
           {state.claim_rank ? `, заявлено: ${state.claim_rank}` : ""}
         </div>
 
+        {state.log && state.log.length > 0 && (
+          <div className="chat log" ref={logRef}>
+            {state.log.map((line: string, i: number) => (
+              <div key={i}>{line}</div>
+            ))}
+          </div>
+        )}
+
         {poll && (
           <div className="item">
             Опрос зрителей ({poll.status === "open" ? "идёт" : "закрыт"}): верю {poll.believe} / не верю{" "}
@@ -653,7 +670,10 @@ function GameTable({ id, me, mode, onExit }: any) {
               >
                 {hints.poll_used ? "Зрителей спрошено" : "Спросить зрителей"}
               </button>
-              <button disabled={hints.friend_used} onClick={askFriend}>
+              <button
+                disabled={!state.is_your_turn || hints.friend_used}
+                onClick={askFriend}
+              >
                 {hints.friend_used ? "Друга спрошено" : "Спросить друга"}
               </button>
             </div>

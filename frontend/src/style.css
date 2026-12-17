@@ -86,6 +86,10 @@ button:disabled {
   flex-direction: column;
   gap: 4px;
 }
+.chat.log {
+  height: 140px;
+  color: #bbf7d0;
+}
 .cards {
   display: flex;
   flex-wrap: wrap;

@@ -64,6 +64,45 @@ def get_state(
     )
     loser_id = finished_event.payload.get("loser_id") if finished_event else None
     loser = db.get(models.User, loser_id).username if loser_id else None
+    # живой лог партии: считается по журналу событий, без раскрытия карт
+    names = {u.id: u.username for u in db.query(models.User).all()}
+    rank_names = {r.id: r.name for r in db.query(models.Rank).all()}
+    events = (
+        db.query(models.GameEvent)
+        .filter_by(game_id=game_id)
+        .order_by(models.GameEvent.id.desc())
+        .limit(25)
+        .all()
+    )
+    log = []
+    for ev in reversed(events):
+        p = ev.payload or {}
+        if ev.event_type in ("move_made", "move_continued"):
+            who = names.get(p.get("user_id"), "?")
+            rank = rank_names.get(p.get("claim_rank_id"), "?")
+            if ev.event_type == "move_made":
+                log.append(f"{who} заявил {p.get('claim_size')} карт «{rank}»")
+            else:
+                log.append(f"{who} добавил {p.get('claim_size')} карт заявленных «{rank}»")
+        elif ev.event_type == "bluff_checked":
+            checker = names.get(p.get("checker_id"), "?")
+            taken = names.get(p.get("taken_by"), "?")
+            if p.get("result") == "lie":
+                log.append(f"{checker} проверил: враньё, стопку забрал {taken}")
+            else:
+                log.append(f"{checker} проверил: правда, стопку забрал {taken}")
+        elif ev.event_type == "four_discarded":
+            who = names.get(p.get("user_id"), "?")
+            rank = rank_names.get(p.get("rank_id"), "?")
+            log.append(f"{who} сбросил четвёрку «{rank}» в биту")
+        elif ev.event_type == "player_out":
+            log.append(f"{names.get(p.get('user_id'), '?')} выбыл из партии")
+        elif ev.event_type == "player_left":
+            log.append(f"{names.get(p.get('user_id'), '?')} вышел из партии")
+        elif ev.event_type == "game_finished":
+            log.append(f"партия завершена, проиграл {loser or 'неизвестно'}")
+        elif ev.event_type == "game_started":
+            log.append("партия началась")
     return {
         "id": game.id,
         "status": game.status,
@@ -85,6 +124,7 @@ def get_state(
         ],
         "pile_count": game_service._pile_count(db, game_id),
         "your_cards": hand,
+        "log": log,
     }
 
 

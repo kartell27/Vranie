@@ -229,6 +229,8 @@ def ask_friend(
     if game.status != "active":
         raise HTTPException(status_code=409, detail="game is not active")
     _playing_player(db, game_id, user.id)
+    if game.current_turn_user_id != user.id:
+        raise HTTPException(status_code=409, detail="friend hint is only for the player whose turn it is")
 
     used = (
         db.query(models.Message)

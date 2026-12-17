@@ -266,3 +266,31 @@ def test_moves_forbidden_after_finish(db):
     with pytest.raises(gs.GameError) as err:
         gs.make_move(db, game.id, users[1].id, hand_cards(db, game.id, users[1].id)[:1], 1)
     assert err.value.status_code == 409
+
+
+def test_leave_after_finish_is_noop(db):
+    """После завершения партии выход не ошибка: кнопка "выйти" просто закрывает экран."""
+    users, _, game = make_lobby_with_players(db, seed=21)
+    gs.leave_game(db, game.id, users[0].id)
+    db.flush()
+    db.expire_all()
+    assert game.status == "finished"
+    # второй игрок выходит после конца партии, это не должно падать
+    gs.leave_game(db, game.id, users[1].id)
+    db.flush()
+
+
+def test_state_log_shows_moves(db):
+    """Живой лог партии: ходы видны, реальные карты не раскрываются."""
+    from app import games as games_module
+
+    users, _, game = make_lobby_with_players(db, seed=22)
+    game.current_turn_user_id = users[0].id
+    card = hand_cards(db, game.id, users[0].id)[0]
+    gs.make_move(db, game.id, users[0].id, [card], rank_of(db, card))
+    db.flush()
+
+    state = games_module.get_state(game.id, db=db, user=users[0])
+    last = state["log"][-1]
+    assert users[0].username in last
+    assert "заявил 1 карт" in last
