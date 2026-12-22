@@ -6,12 +6,14 @@
 """
 
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app import models
+
+RECONNECT_GRACE = timedelta(seconds=15)
 
 
 class GameError(Exception):
@@ -35,9 +37,16 @@ def _get_game(db: Session, game_id: int) -> models.Game:
     return game
 
 
-def _get_active_game(db: Session, game_id: int) -> models.Game:
+def _get_active_game(
+    db: Session, game_id: int, returning_user_id: int | None = None
+) -> models.Game:
     game = _get_game(db, game_id)
     if game.status != "active":
+        raise GameError("game is finished", 409)
+    _sync_presence(db, game, returning_user_id)
+    if game.status != "active":
+        # Истёкший срок отсутствия должен сохраниться, хотя действие отклонено.
+        db.commit()
         raise GameError("game is finished", 409)
     return game
 
@@ -103,17 +112,63 @@ def _require_turn(game: models.Game, user_id: int) -> None:
         raise GameError("not your turn", 409)
 
 
+def _finish_game(db: Session, game: models.Game, loser_id: int | None) -> None:
+    """Завершить активную партию с явно указанным проигравшим."""
+    if game.status != "active":
+        return
+    game.status = "finished"
+    game.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    _log(db, game.id, "game_finished", loser_id=loser_id)
+    # рейтинг и статистика считаются самой базой (процедура recalc_ratings)
+    db.flush()  # событие завершения должно быть видно процедуре
+    db.execute(text("CALL recalc_ratings(:gid)"), {"gid": game.id})
+
+
 def _maybe_finish(db: Session, game: models.Game) -> None:
     """Партия кончается, когда остался один играющий: он и проиграл."""
     playing = [p for p in _players_in_order(db, game.id) if p.status == "playing"]
     if game.status == "active" and len(playing) <= 1:
-        game.status = "finished"
-        game.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
         loser_id = playing[0].user_id if playing else None
-        _log(db, game.id, "game_finished", loser_id=loser_id)
-        # рейтинг и статистика считаются самой базой (процедура recalc_ratings)
-        db.flush()  # событие завершения должно быть видно процедуре
-        db.execute(text("CALL recalc_ratings(:gid)"), {"gid": game.id})
+        _finish_game(db, game, loser_id)
+
+
+def _sync_presence(
+    db: Session, game: models.Game, returning_user_id: int | None = None
+) -> bool:
+    """Завершить партию при истёкшем отсутствии либо снять таймер вернувшегося."""
+    if game.status != "active":
+        return False
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    players = _players_in_order(db, game.id)
+    timed_out = [
+        p
+        for p in players
+        if p.status == "playing"
+        and p.disconnected_at is not None
+        and now - p.disconnected_at > RECONNECT_GRACE
+    ]
+    if timed_out:
+        loser = min(timed_out, key=lambda p: (p.disconnected_at, p.position))
+        loser.status = "left"
+        for player in players:
+            if player.status == "playing":
+                player.status = "finished"
+            player.disconnected_at = None
+        _log(db, game.id, "player_timed_out", user_id=loser.user_id)
+        _finish_game(db, game, loser.user_id)
+        db.flush()
+        return True
+    if returning_user_id is not None:
+        for player in players:
+            if (
+                player.user_id == returning_user_id
+                and player.status == "playing"
+                and player.disconnected_at is not None
+            ):
+                player.disconnected_at = None
+                db.flush()
+                return True
+    return False
 
 
 def _user_pile_card_count(db: Session, game_id: int, user_id: int) -> int:
@@ -209,7 +264,7 @@ def make_move(
     claim_rank_id: int,
 ) -> models.Move:
     """Свежая заявка. Разрешена только на пустой стопке."""
-    game = _get_active_game(db, game_id)
+    game = _get_active_game(db, game_id, user_id)
     _get_player(db, game_id, user_id)
     _require_turn(game, user_id)
     if _pile_count(db, game_id) > 0:
@@ -252,7 +307,7 @@ def continue_move(
     db: Session, game_id: int, user_id: int, card_ids: list[int]
 ) -> models.Move:
     """«Продолжаю те же»: тот же ранг, что у предыдущего игрока."""
-    game = _get_active_game(db, game_id)
+    game = _get_active_game(db, game_id, user_id)
     _get_player(db, game_id, user_id)
     _require_turn(game, user_id)
     if _pile_count(db, game_id) == 0:
@@ -311,7 +366,7 @@ def continue_move(
 
 def check_bluff(db: Session, game_id: int, user_id: int) -> models.Move:
     """Проверка последнего хода. Стопка целиком уходит одной транзакцией."""
-    game = _get_active_game(db, game_id)
+    game = _get_active_game(db, game_id, user_id)
     _get_player(db, game_id, user_id)
     _require_turn(game, user_id)
     if _pile_count(db, game_id) == 0:
@@ -369,25 +424,49 @@ def check_bluff(db: Session, game_id: int, user_id: int) -> models.Move:
 
 
 def leave_game(db: Session, game_id: int, user_id: int) -> None:
-    """Досрочный выход: игрок проигрывает, его карты уходят в биту."""
+    """Досрочный выход: игрок проигрывает, а партия сразу завершается.
+
+    Карты не удаляются и не перемещаются: они остаются в руке, стопке,
+    прикупе или бите, поэтому раздача из 32 карт сохраняется.
+    """
     game = _get_game(db, game_id)
     player = db.get(models.GamePlayer, (game_id, user_id))
     if player is None:
         raise GameError("not a player of this game", 404)
-    if player.status == "left":
-        raise GameError("already left", 409)
     if game.status == "finished":
         # партия кончилась: выходить не из чего, это не ошибка
         return
+    _sync_presence(db, game, user_id)
+    if game.status == "finished":
+        # пока игрок отсутствовал, истёк срок и партия уже завершена
+        db.commit()
+        return
+    if player.status != "playing":
+        # уже выбывший победитель может просто закрыть экран, не меняя итог
+        return
 
     player.status = "left"
-    for hand in db.query(models.Hand).filter_by(game_id=game_id, user_id=user_id).all():
-        db.add(models.DiscardedCard(game_id=game_id, card_id=hand.card_id))
-        db.delete(hand)
-    db.flush()  # триггер обновит счётчик
-
+    player.disconnected_at = None
+    for other in _players_in_order(db, game.id):
+        if other.status == "playing":
+            other.status = "finished"
+        other.disconnected_at = None
     _log(db, game_id, "player_left", user_id=user_id)
-    if game.current_turn_user_id == user_id:
-        _pass_turn(db, game, user_id)
-    _maybe_finish(db, game)
+    _finish_game(db, game, user_id)
     db.flush()
+
+
+def mark_disconnected(db: Session, game_id: int, user_id: int) -> None:
+    """Запомнить время ухода со стола для 15-секундного возврата."""
+    game = _get_game(db, game_id)
+    if game.status != "active":
+        return
+    player = db.get(models.GamePlayer, (game_id, user_id))
+    if player is None:
+        raise GameError("not a player of this game", 404)
+    _sync_presence(db, game)
+    if game.status != "active" or player.status != "playing":
+        return
+    if player.disconnected_at is None:
+        player.disconnected_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.flush()

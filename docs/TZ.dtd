@@ -1,0 +1,31 @@
+<!-- DTD технического задания Vranie (TZ.xml). -->
+<!ELEMENT specification (description, data, integrity, roles, interfaces, technologies, testing)>
+<!ATTLIST specification version CDATA #REQUIRED date CDATA #REQUIRED>
+
+<!ELEMENT description (name, domain)>
+<!ELEMENT name (#PCDATA)>
+<!ELEMENT domain (#PCDATA)>
+
+<!ELEMENT data (element+)>
+<!ELEMENT element (purpose, constraints)>
+<!ATTLIST element name CDATA #REQUIRED>
+<!ELEMENT purpose (#PCDATA)>
+<!ELEMENT constraints (#PCDATA)>
+
+<!ELEMENT integrity (rule+)>
+<!ELEMENT rule (#PCDATA)>
+
+<!ELEMENT roles (role+)>
+<!ELEMENT role (name, responsibility, count)>
+<!ELEMENT responsibility (#PCDATA)>
+<!ELEMENT count (#PCDATA)>
+
+<!ELEMENT interfaces (ui, api)>
+<!ELEMENT ui (#PCDATA)>
+<!ELEMENT api (#PCDATA)>
+
+<!ELEMENT technologies (language, dbms)>
+<!ELEMENT language (#PCDATA)>
+<!ELEMENT dbms (#PCDATA)>
+
+<!ELEMENT testing (#PCDATA)>

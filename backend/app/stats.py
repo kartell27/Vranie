@@ -58,6 +58,7 @@ def my_stats(
                 "game_id": row.game_id,
                 "before": row.rating_before,
                 "after": row.rating_after,
+                "delta": row.rating_after - row.rating_before,
                 "played_at": finished_at.isoformat() if finished_at else None,
             }
             for row, finished_at in history

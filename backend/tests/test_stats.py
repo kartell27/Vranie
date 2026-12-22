@@ -44,6 +44,13 @@ def test_rating_recalc_after_finish(db):
     assert after[users[0].username] > before[users[0].username]
     assert after[users[1].username] < before[users[1].username]
 
+    # В профиле изменение показано явно; это разность сохранённых значений.
+    from app.stats import my_stats
+
+    profile = my_stats(db=db, user=db.get(models.User, users[0].id))
+    assert profile["rating_history"][0]["delta"] == winner_row.rating_after - winner_row.rating_before
+    assert profile["rating_history"][0]["delta"] == 16
+
     # статистика
     for u in users:
         stats = db.get(models.UserStats, u.id)

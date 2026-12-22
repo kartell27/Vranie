@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 const API = `http://${location.hostname}:8000`;
 const WS = `ws://${location.hostname}:8000`;
+const GAME_KEY = "vranie_game";
 
 const RANKS = ["7", "8", "9", "10", "J", "Q", "K", "A"];
 const SUITS = ["♠", "♥", "♦", "♣"];
@@ -37,6 +38,51 @@ export default function App() {
       .catch(() => localStorage.removeItem("access"));
   }, []);
 
+  useEffect(() => {
+    const saved = sessionStorage.getItem(GAME_KEY);
+    if (!saved) return;
+    try {
+      const game = JSON.parse(saved);
+      if (typeof game.id === "number" && (game.mode === "player" || game.mode === "spectator")) {
+        setGameId(game.id);
+        setGameMode(game.mode);
+        setView("game");
+      }
+    } catch {
+      sessionStorage.removeItem(GAME_KEY);
+    }
+  }, []);
+
+  const openGame = (id: number, mode: "player" | "spectator") => {
+    sessionStorage.setItem(GAME_KEY, JSON.stringify({ id, mode }));
+    setGameId(id);
+    setGameMode(mode);
+    setView("game");
+  };
+
+  const closeGame = () => {
+    sessionStorage.removeItem(GAME_KEY);
+    setGameId(null);
+    setView("lobbies");
+  };
+
+  const logout = async () => {
+    const refresh = localStorage.getItem("refresh");
+    try {
+      if (refresh) {
+        await api("/auth/logout", {
+          method: "POST",
+          body: JSON.stringify({ refresh_token: refresh }),
+        });
+      }
+    } catch {
+      // access-токен мог истечь; локальную сессию всё равно закрываем
+    }
+    localStorage.clear();
+    sessionStorage.removeItem(GAME_KEY);
+    setMe(null);
+  };
+
   if (!me)
     return <AuthScreen onAuth={(user) => { setMe(user); setError(""); }} />;
 
@@ -55,7 +101,7 @@ export default function App() {
         id={lobbyId}
         me={me}
         onExit={() => setView("lobbies")}
-        onGameStart={(gid) => { setGameId(gid); setGameMode("player"); setView("game"); }}
+        onGameStart={(gid) => openGame(gid, "player")}
       />
     );
 
@@ -65,7 +111,7 @@ export default function App() {
         id={gameId}
         me={me}
         mode={gameMode}
-        onExit={() => { setGameId(null); setView("lobbies"); }}
+        onExit={closeGame}
       />
     );
 
@@ -75,11 +121,12 @@ export default function App() {
       error={error}
       onError={setError}
       onOpen={(id) => { setLobbyId(id); setView("lobby"); }}
-      onWatch={(gid) => { setGameId(gid); setGameMode("spectator"); setView("game"); }}
+      onWatch={(gid) => openGame(gid, "spectator")}
+      onResume={(gid) => openGame(gid, "player")}
       onOpenMessages={() => setView("messages")}
       onOpenLeaderboard={() => setView("leaderboard")}
       onOpenProfile={() => setView("profile")}
-      onLogout={() => { localStorage.clear(); setMe(null); }}
+      onLogout={logout}
     />
   );
 }
@@ -130,7 +177,7 @@ function AuthScreen({ onAuth }: { onAuth: (user: any) => void }) {
 
 /* ---------- Список лобби ---------- */
 
-function LobbyList({ me, error, onError, onOpen, onWatch, onOpenMessages, onOpenLeaderboard, onOpenProfile, onLogout }: any) {
+function LobbyList({ me, error, onError, onOpen, onWatch, onResume, onOpenMessages, onOpenLeaderboard, onOpenProfile, onLogout }: any) {
   const [lobbies, setLobbies] = useState<any[]>([]);
   const [games, setGames] = useState<any[]>([]);
 
@@ -200,26 +247,33 @@ function LobbyList({ me, error, onError, onOpen, onWatch, onOpenMessages, onOpen
         <h2>Партии в эфире</h2>
         <div className="list">
           {games.length === 0 && <div className="muted">сейчас никто не играет</div>}
-          {games.map((g) => (
-            <div key={g.id} className="row between item">
-              <span>
-                #{g.id}: {g.players.join(", ")} (зрителей: {g.spectators_count})
-              </span>
-              <button
-                onClick={async () => {
-                  onError("");
-                  try {
-                    await api(`/games/${g.id}/spectate`, { method: "POST" });
-                    onWatch(g.id);
-                  } catch (e: any) {
-                    onError(e.message);
-                  }
-                }}
-              >
-                Смотреть
-              </button>
-            </div>
-          ))}
+          {games.map((g) => {
+            const mine = g.players.includes(me.username);
+            return (
+              <div key={g.id} className="row between item">
+                <span>
+                  #{g.id}: {g.players.join(", ")} (зрителей: {g.spectators_count})
+                </span>
+                {mine ? (
+                  <button onClick={() => onResume(g.id)}>Вернуться в партию</button>
+                ) : (
+                  <button
+                    onClick={async () => {
+                      onError("");
+                      try {
+                        await api(`/games/${g.id}/spectate`, { method: "POST" });
+                        onWatch(g.id);
+                      } catch (e: any) {
+                        onError(e.message);
+                      }
+                    }}
+                  >
+                    Смотреть
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -506,6 +560,25 @@ function GameTable({ id, me, mode, onExit }: any) {
     return () => clearInterval(t);
   }, [id, showReplay]);
 
+  // Перезагрузка или закрытие вкладки запускает 15-секундный срок возврата.
+  useEffect(() => {
+    const onPageHide = () => {
+      if (spectator || state?.status !== "active") return;
+      const mine = state.players?.find((p: any) => p.user_id === me.id);
+      if (mine?.status !== "playing") return;
+      const token = localStorage.getItem("access");
+      if (!token) return;
+      // Без заголовка Authorization, чтобы браузер не делал CORS preflight
+      // во время выгрузки страницы. Токен передаётся так же, как в WebSocket.
+      fetch(`${API}/games/${id}/disconnect?token=${encodeURIComponent(token)}`, {
+        method: "POST",
+        keepalive: true,
+      }).catch(() => {});
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [id, spectator, me.id, state?.status, state?.players]);
+
   const act = async (path: string, body?: any) => {
     setError("");
     setNote("");
@@ -524,11 +597,15 @@ function GameTable({ id, me, mode, onExit }: any) {
   const exit = () => {
     if (spectator) {
       api(`/games/${id}/spectate`, { method: "DELETE" }).finally(onExit);
-    } else if (state?.status === "finished") {
-      // партия кончилась: серверу выход сообщать не нужно
+    } else if (
+      state?.status === "finished" ||
+      state?.players?.find((p: any) => p.user_id === me.id)?.status !== "playing"
+    ) {
+      // партия кончилась или игрок уже выбыл победителем: результат не меняем
       onExit();
     } else {
-      act("/leave");
+      if (window.confirm("Выйти из партии? Выход засчитается как поражение, партия завершится."))
+        act("/leave");
     }
   };
 
@@ -568,6 +645,8 @@ function GameTable({ id, me, mode, onExit }: any) {
 
   const emptyPile = state.pile_count === 0;
   const hints = state.hints ?? { poll_used: false, friend_used: false };
+  const claimedRank = state.claim_rank ? RANKS.indexOf(state.claim_rank) + 1 : rank;
+  const shownRank = emptyPile ? rank : claimedRank;
 
   return (
     <div className="center">
@@ -621,12 +700,21 @@ function GameTable({ id, me, mode, onExit }: any) {
           </div>
         )}
 
+        {state.friend_hint && (
+          <div className="item">
+            Совет друга:{" "}
+            {state.friend_hint.answered
+              ? `${state.friend_hint.to} ответил: «${state.friend_hint.reply}»`
+              : `запрос отправлен пользователю ${state.friend_hint.to}, ожидает ответа`}
+          </div>
+        )}
+
         {poll && (
           <div className="item">
             Опрос зрителей ({poll.status === "open" ? "идёт" : "закрыт"}): верю {poll.believe} / не верю{" "}
             {poll.not_believe}
             {poll.my_vote && <span className="muted">, ваш голос: {poll.my_vote === "believe" ? "верю" : "не верю"}</span>}
-            {spectator && poll.status === "open" && !poll.my_vote && (
+            {spectator && poll.status === "open" && (
               <div className="row">
                 <button onClick={() => vote(true)}>Верю</button>
                 <button onClick={() => vote(false)}>Не верю</button>
@@ -639,7 +727,11 @@ function GameTable({ id, me, mode, onExit }: any) {
           <>
             <div className="row">
               <label>заявка: </label>
-              <select value={rank} onChange={(e) => setRank(Number(e.target.value))}>
+              <select
+                value={shownRank}
+                disabled={!emptyPile}
+                onChange={(e) => setRank(Number(e.target.value))}
+              >
                 {RANKS.map((r, i) => (
                   <option key={r} value={i + 1}>{r}</option>
                 ))}
@@ -665,13 +757,17 @@ function GameTable({ id, me, mode, onExit }: any) {
             </div>
             <div className="row">
               <button
-                disabled={!state.is_your_turn || emptyPile || hints.poll_used}
+                disabled={!state.is_your_turn || emptyPile || hints.poll_used || state.spectators_count === 0}
                 onClick={() => act("/polls")}
               >
-                {hints.poll_used ? "Зрителей спрошено" : "Спросить зрителей"}
+                {hints.poll_used
+                  ? "Зрителей спрошено"
+                  : state.spectators_count === 0
+                    ? "Спросить зрителей (нет наблюдателей)"
+                    : "Спросить зрителей"}
               </button>
               <button
-                disabled={!state.is_your_turn || hints.friend_used}
+                disabled={!state.is_your_turn || emptyPile || hints.friend_used}
                 onClick={askFriend}
               >
                 {hints.friend_used ? "Друга спрошено" : "Спросить друга"}

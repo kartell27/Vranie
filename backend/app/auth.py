@@ -86,5 +86,7 @@ def logout(
     user: models.User = Depends(get_current_user),
 ):
     row = _get_valid_refresh(db, data.refresh_token)
+    if row.user_id != user.id:
+        raise HTTPException(status_code=403, detail="refresh token belongs to another user")
     row.revoked = True
     db.commit()

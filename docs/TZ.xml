@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE specification SYSTEM "TZ.dtd">
+<specification version="1.1" date="2026-12-22">
+  <description>
+    <name>Информационная система онлайн-игры «Враньё» (Vranie)</name>
+    <domain>Веб-игра в карты для зарегистрированных пользователей. Игроки собираются в лобби, играют партию на 2–8 человек, ходят, продолжают заявку или проверяют блеф. Зрители наблюдают и голосуют в опросе. После партии пересчитывается рейтинг Эло при K = 32, ведётся статистика и доступен повтор партии. Правила игры находятся в RULES.md, ER-диаграмма в docs/ER.md, пользовательские истории в docs/USER_STORIES.md.</domain>
+  </description>
+
+  <data>
+    <element name="Пользователь">
+      <purpose>Логин, хэш пароля, рейтинг.</purpose>
+      <constraints>username уникален, password_hash NOT NULL; rating по умолчанию 1000, CHECK на неотрицательность нет.</constraints>
+    </element>
+    <element name="Токен обновления">
+      <purpose>Сессия входа.</purpose>
+      <constraints>Внешний ключ на пользователя, expires_at, revoked boolean; token_hash не уникален.</constraints>
+    </element>
+    <element name="Лобби">
+      <purpose>Комната ожидания.</purpose>
+      <constraints>status только open, in_game, closed; max_players не меньше 2; верхняя граница 8 задана API.</constraints>
+    </element>
+    <element name="Участник лобби">
+      <purpose>Состав и готовность.</purpose>
+      <constraints>Первичный ключ lobby_id, user_id.</constraints>
+    </element>
+    <element name="Сообщение чата">
+      <purpose>Общий чат лобби.</purpose>
+      <constraints>text NOT NULL, lobby_id и game_id nullable; непустой текст до 1000 символов проверяет WebSocket.</constraints>
+    </element>
+    <element name="Партия">
+      <purpose>Идущая или завершённая игра.</purpose>
+      <constraints>status только active или finished; прикуп, очередь и заявка nullable; lobby_id не уникален.</constraints>
+    </element>
+    <element name="Игрок партии">
+      <purpose>Участник, число карт и статус.</purpose>
+      <constraints>PK game_id, user_id; cards_count не меньше 0; status только playing, finished, left; поля hint_* не используются; disconnected_at nullable хранит время ухода со стола.</constraints>
+    </element>
+    <element name="Карта на руке">
+      <purpose>Карты игрока.</purpose>
+      <constraints>Первичный ключ game_id, user_id, card_id.</constraints>
+    </element>
+    <element name="Ход">
+      <purpose>Заявка, продолжение или проверка.</purpose>
+      <constraints>type только move, continue, check; claim_size от 1 до 3; result truth, lie или NULL.</constraints>
+    </element>
+    <element name="Карта стопки">
+      <purpose>Карты на столе.</purpose>
+      <constraints>Ссылки на партию, карту и ход; уникальности карты в стопке нет.</constraints>
+    </element>
+    <element name="Событие партии">
+      <purpose>Журнал для лога и повтора.</purpose>
+      <constraints>event_type строка без CHECK, payload JSONB; приложение пишет фиксированный набор типов.</constraints>
+    </element>
+    <element name="Опрос">
+      <purpose>Голосование зрителей.</purpose>
+      <constraints>status только open или closed; уникальности на игрока в партии нет, лимит проверяет приложение.</constraints>
+    </element>
+    <element name="Голос">
+      <purpose>Выбор зрителя.</purpose>
+      <constraints>PK poll_id, voter_id; believe boolean; повторный голос обновляет выбор.</constraints>
+    </element>
+    <element name="Личное сообщение">
+      <purpose>Запрос совета и ответ.</purpose>
+      <constraints>kind только hint_request, hint_reply или plain; game_id nullable; read_at является признаком ответа; CHECK на отправителя нет.</constraints>
+    </element>
+    <element name="Зритель">
+      <purpose>Наблюдатель партии.</purpose>
+      <constraints>PK game_id, user_id; игроку партии роль запрещает приложение.</constraints>
+    </element>
+    <element name="История рейтинга">
+      <purpose>Рейтинг до и после партии.</purpose>
+      <constraints>rating_before и rating_after; отдельного столбца delta нет; уникальности game_id, user_id нет.</constraints>
+    </element>
+    <element name="Статистика">
+      <purpose>Партии, победы, поражения и блефы.</purpose>
+      <constraints>Целочисленные счётчики без CHECK; строка создаётся после первой завершённой партии.</constraints>
+    </element>
+    <element name="Масти, ранги, карты">
+      <purpose>Справочник колоды.</purpose>
+      <constraints>Seed-миграция заполняет 4 масти, 8 рангов, 32 карты; уникальность названий и пары ранг–масть.</constraints>
+    </element>
+  </data>
+
+  <integrity>
+    <rule>При штатной последовательной игре 32 различные карты находятся на руках, в стопке, в прикупе или в бите; карта не должна лежать в двух местах. Это обеспечивает код приложения, а не CHECK или уникальный индекс БД.</rule>
+    <rule>Пары «пользователь + лобби», «пользователь + партия» и «пользователь + зритель» уникальны за счёт первичных ключей.</rule>
+    <rule>Проверить можно только при непустой стопке; ход, продолжение и проверка проверяют очередь и статус игрока.</rule>
+    <rule>Каждую из двух подсказок можно использовать один раз за партию. Обе доступны только в свой ход при непустой стопке, когда игроку предстоит продолжить заявку или проверить её. Для опроса зрителей нужен хотя бы один зритель.</rule>
+    <rule>При перезагрузке страницы или закрытии вкладки участнику даётся 15 секунд на возврат. Вернувшийся за стол отменяет таймер, партия продолжается с того же состояния. Если срок истёк, игрок признаётся проигравшим, партия сразу завершается, карты не изменяются.</rule>
+    <rule>Рейтинг и счётчики не защищены от отрицательных значений на уровне БД. Блокировок от одновременных запросов нет; при гонке возможны повторные действия.</rule>
+  </integrity>
+
+  <roles>
+    <role>
+      <name>Гость</name>
+      <responsibility>Просмотр экрана входа, регистрация и вход.</responsibility>
+      <count>Не ограничено.</count>
+    </role>
+    <role>
+      <name>Игрок</name>
+      <responsibility>Создание и участие в лобби и партиях, чат лобби, подсказки, просмотр статистики.</responsibility>
+      <count>2–8 в одной партии; всего не ограничено.</count>
+    </role>
+    <role>
+      <name>Наблюдатель</name>
+      <responsibility>Просмотр активных партий, голосование в опросе.</responsibility>
+      <count>Не ограничено; игрок партии не может быть её зрителем.</count>
+    </role>
+  </roles>
+
+  <interfaces>
+    <ui>React-интерфейс: регистрация и вход; открытые лобби и активные партии (своя партия открывается кнопкой «Вернуться в партию»); лобби с готовностью и чатом; игровой стол с картами, заявкой, кнопками «Продолжить» и «Проверить», подсказками, опросом и журналом; сообщения; лидерборд; профиль; повтор. При непустой стопке поле заявки показывает текущий заявленный ранг и заблокировано. После перезагрузки игры стол восстанавливается автоматически. Инструкция — docs/USER_GUIDE.md. Чата партии, произвольной переписки и списка завершённых партий нет.</ui>
+    <api>FastAPI, JSON и JWT Bearer: /auth, /lobbies, /games, /messages, /leaderboard, /bluff-stats, /users/me; WebSocket /ws/lobbies/{lobby_id}?token=... . Swagger UI — /docs, OpenAPI — /openapi.json. Описание транзакций — docs/TRANSACTIONS.md.</api>
+  </interfaces>
+
+  <technologies>
+    <language>Python 3.12, TypeScript, React 18.</language>
+    <dbms>PostgreSQL 16, SQLAlchemy 2, Alembic. Триггер after_hand_change сбрасывает четвёрки и обновляет состояние игрока; процедура recalc_ratings считает рейтинг, историю и статистику; представления leaderboard и bluff_stats_view отдают лидерборд и блефы.</dbms>
+  </technologies>
+
+  <testing>docker compose exec backend pytest tests/ -q. Тесты создают пользователей, лобби, партии и карты в транзакции и откатывают её; справочник карт заполнен миграцией. Покрыты игровое ядро, последняя карта, возврат после перезагрузки, зрители, опросы, совет друга, рейтинг, статистика и повтор. Постоянных тестовых пользователей нет. WebSocket-чат проверяется вручную командой docker compose exec backend python tools/ws_smoke.py. Автотестов HTTP и frontend нет.</testing>
+</specification>

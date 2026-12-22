@@ -93,8 +93,15 @@ def list_active_games(
         .order_by(models.Game.id.desc())
         .all()
     )
+    changed = False
+    for game in games:
+        changed = game_service._sync_presence(db, game) or changed
+    if changed:
+        db.commit()
     out = []
     for game in games:
+        if game.status != "active":
+            continue
         players = (
             db.query(models.User.username)
             .join(models.GamePlayer, models.GamePlayer.user_id == models.User.id)
@@ -150,14 +157,17 @@ def create_poll(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    game = _game_or_404(db, game_id)
-    if game.status != "active":
-        raise HTTPException(status_code=409, detail="game is not active")
+    try:
+        game = game_service._get_active_game(db, game_id, user.id)
+    except game_service.GameError as e:
+        raise _err(e)
     _playing_player(db, game_id, user.id)
     if game.current_turn_user_id != user.id:
         raise HTTPException(status_code=409, detail="poll is only for the player whose turn it is")
     if game_service._pile_count(db, game_id) == 0:
         raise HTTPException(status_code=409, detail="nothing to believe or not yet: pile is empty")
+    if db.query(models.Spectator).filter_by(game_id=game_id).count() == 0:
+        raise HTTPException(status_code=409, detail="no spectators to ask yet")
     used = db.query(models.Poll).filter_by(game_id=game_id, asker_id=user.id).first()
     if used is not None:
         raise HTTPException(status_code=409, detail="poll hint already used this game")
@@ -175,7 +185,9 @@ def current_poll(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    _game_or_404(db, game_id)
+    game = _game_or_404(db, game_id)
+    if game_service._sync_presence(db, game, user.id):
+        db.commit()
     poll = (
         db.query(models.Poll)
         .filter_by(game_id=game_id)
@@ -225,12 +237,15 @@ def ask_friend(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    game = _game_or_404(db, game_id)
-    if game.status != "active":
-        raise HTTPException(status_code=409, detail="game is not active")
+    try:
+        game = game_service._get_active_game(db, game_id, user.id)
+    except game_service.GameError as e:
+        raise _err(e)
     _playing_player(db, game_id, user.id)
     if game.current_turn_user_id != user.id:
         raise HTTPException(status_code=409, detail="friend hint is only for the player whose turn it is")
+    if game_service._pile_count(db, game_id) == 0:
+        raise HTTPException(status_code=409, detail="nothing to believe or not yet: pile is empty")
 
     used = (
         db.query(models.Message)

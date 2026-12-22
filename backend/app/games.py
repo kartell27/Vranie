@@ -1,11 +1,12 @@
 """Ручки партии: состояние, ход, продолжение, проверка, выход."""
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app import game_service, models
-from app.deps import get_current_user, get_db
+from app import game_service, models, security
+from app.deps import bearer, get_current_user, get_db
 from app.game_service import GameError
 
 router = APIRouter(tags=["games"])
@@ -31,6 +32,10 @@ def get_state(
     user: models.User = Depends(get_current_user),
 ):
     game = _run(game_service._get_game, db, game_id)
+    # Вернувшийся участник снимает свой таймер; истёкшее отсутствие
+    # завершает партию с ним в роли проигравшего.
+    if game_service._sync_presence(db, game, user.id):
+        db.commit()
     rows = (
         db.query(models.GamePlayer, models.User.username)
         .join(models.User, models.User.id == models.GamePlayer.user_id)
@@ -55,6 +60,34 @@ def get_state(
         .first()
         is not None,
     }
+    # Совет друга показываем прямо за столом: кому отправлен запрос,
+    # получен ли ответ и что именно ответил друг.
+    friend_hint = None
+    if member is not None:
+        request = (
+            db.query(models.Message)
+            .filter_by(game_id=game_id, sender_id=user.id, kind="hint_request")
+            .order_by(models.Message.id.desc())
+            .first()
+        )
+        if request is not None:
+            friend = db.get(models.User, request.receiver_id)
+            answer = (
+                db.query(models.Message)
+                .filter_by(
+                    game_id=game_id,
+                    sender_id=request.receiver_id,
+                    receiver_id=user.id,
+                    kind="hint_reply",
+                )
+                .order_by(models.Message.id.desc())
+                .first()
+            )
+            friend_hint = {
+                "to": friend.username if friend else None,
+                "answered": answer is not None,
+                "reply": answer.body if answer is not None else None,
+            }
     # кто проиграл: из события завершения партии
     finished_event = (
         db.query(models.GameEvent)
@@ -99,6 +132,8 @@ def get_state(
             log.append(f"{names.get(p.get('user_id'), '?')} выбыл из партии")
         elif ev.event_type == "player_left":
             log.append(f"{names.get(p.get('user_id'), '?')} вышел из партии")
+        elif ev.event_type == "player_timed_out":
+            log.append(f"{names.get(p.get('user_id'), '?')} не вернулся за 15 секунд")
         elif ev.event_type == "game_finished":
             log.append(f"партия завершена, проиграл {loser or 'неизвестно'}")
         elif ev.event_type == "game_started":
@@ -111,6 +146,8 @@ def get_state(
         "is_your_turn": game.current_turn_user_id == user.id and game.status == "active",
         "is_player": member is not None,
         "hints": hints,
+        "friend_hint": friend_hint,
+        "spectators_count": db.query(models.Spectator).filter_by(game_id=game_id).count(),
         "loser": loser,
         "players": [
             {
@@ -170,4 +207,25 @@ def leave_game(
     user: models.User = Depends(get_current_user),
 ):
     _run(game_service.leave_game, db, game_id, user.id)
+    db.commit()
+
+
+@router.post("/games/{game_id}/disconnect", status_code=204)
+def disconnect_game(
+    game_id: int,
+    token: str | None = None,
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+    db: Session = Depends(get_db),
+):
+    """Страница закрывается или перезагружается: дать 15 секунд на возврат."""
+    raw_token = creds.credentials if creds is not None else token
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="not authenticated")
+    try:
+        user_id = security.decode_access_token(raw_token)
+    except Exception:
+        raise HTTPException(status_code=401, detail="invalid or expired token")
+    if db.get(models.User, user_id) is None:
+        raise HTTPException(status_code=401, detail="user not found")
+    _run(game_service.mark_disconnected, db, game_id, user_id)
     db.commit()

@@ -84,6 +84,23 @@ def test_poll_lifecycle(db):
     assert err.value.status_code == 409
 
 
+def test_poll_requires_at_least_one_spectator(db):
+    users, _, game = make_lobby_with_players(db, count=2, seed=5)
+    _move_first(db, users, game)
+
+    # Наблюдателей нет — спрашивать некого.
+    with pytest.raises(HTTPException) as err:
+        social.create_poll(game.id, db=db, user=users[1])
+    assert err.value.status_code == 409
+    assert "no spectators" in err.value.detail
+
+    # Как только появился хотя бы один наблюдатель, опрос доступен.
+    watcher = make_user(db, "watcher")
+    spectate(db, game.id, watcher)
+    poll = social.create_poll(game.id, db=db, user=users[1])
+    assert poll["status"] == "open"
+
+
 def test_poll_requires_turn_and_cards(db):
     users, _, game = make_lobby_with_players(db, count=2, seed=6)
     game.current_turn_user_id = users[0].id
@@ -137,6 +154,14 @@ def test_friend_hint_flow(db):
     result = social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[1])
     assert result["friend"] == friend.username
 
+    # Запрос сразу виден за игровым столом, даже пока друг не ответил.
+    state = games_module.get_state(game.id, db=db, user=users[1])
+    assert state["friend_hint"] == {
+        "to": friend.username,
+        "answered": False,
+        "reply": None,
+    }
+
     # второй раз ту же подсказку, отказ
     with pytest.raises(HTTPException) as err:
         social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[1])
@@ -160,6 +185,22 @@ def test_friend_hint_flow(db):
     answer = next(m for m in inbox if m["kind"] == "hint_reply")
     assert answer["body"] == "не верю"
 
-    # флаг подсказки в состоянии партии
+    # Флаг подсказки и сам ответ друга видны в состоянии партии.
     state = games_module.get_state(game.id, db=db, user=users[1])
     assert state["hints"]["friend_used"] is True
+    assert state["friend_hint"] == {
+        "to": friend.username,
+        "answered": True,
+        "reply": "не верю",
+    }
+
+
+def test_friend_hint_requires_pending_claim(db):
+    users, _, game = make_lobby_with_players(db, count=2, seed=8)
+    friend = make_user(db, "friend")
+    game.current_turn_user_id = users[0].id
+
+    with pytest.raises(HTTPException) as err:
+        social.ask_friend(game.id, social.AskRequest(username=friend.username), db=db, user=users[0])
+    assert err.value.status_code == 409
+    assert "pile is empty" in err.value.detail

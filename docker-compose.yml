@@ -31,10 +31,8 @@ services:
         condition: service_healthy
 
   frontend:
-    image: nginx:alpine
-    # статика собирается командой npm run build в папке frontend/
-    volumes:
-      - ./frontend/dist:/usr/share/nginx/html:ro
+    # Node нужен только на этапе сборки образа; готовая статика попадает в nginx
+    build: ./frontend
     ports:
       - "5173:80"
     depends_on:

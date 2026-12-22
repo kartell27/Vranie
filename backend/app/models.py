@@ -143,6 +143,8 @@ class GamePlayer(Base):
     # по одной подсказке каждого вида на партию
     hint_poll_used: Mapped[bool] = mapped_column(Boolean, default=False)
     hint_friend_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    # время ухода со стола; NULL у активно присутствующего игрока
+    disconnected_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class Hand(Base):

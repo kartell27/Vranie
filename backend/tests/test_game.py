@@ -8,6 +8,7 @@
 """
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import func
@@ -243,20 +244,99 @@ def test_two_players_end(db):
 
 
 def test_leave_game(db):
-    """Досрочный выход: карты в биту, оставшийся с картами проигрывает."""
+    """Досрочный выход: вышедший проигрывает, партия кончается, карты остаются."""
     users, _, game = make_lobby_with_players(db, seed=10)
+    other_cards = hand_cards(db, game.id, users[1].id)
     leaver_cards = hand_cards(db, game.id, users[0].id)
+    discarded_before = {
+        c for c, in db.query(models.DiscardedCard.card_id).filter_by(game_id=game.id).all()
+    }
     gs.leave_game(db, game.id, users[0].id)
     db.flush()
 
     db.expire_all()
     assert db.get(models.GamePlayer, (game.id, users[0].id)).status == "left"
-    assert len(hand_cards(db, game.id, users[0].id)) == 0
-    discarded = {c for c, in db.query(models.DiscardedCard.card_id).filter_by(game_id=game.id).all()}
-    assert set(leaver_cards) <= discarded
+    assert db.get(models.GamePlayer, (game.id, users[1].id)).status == "finished"
+    assert hand_cards(db, game.id, users[0].id) == leaver_cards
+    assert hand_cards(db, game.id, users[1].id) == other_cards
+    discarded_after = {
+        c for c, in db.query(models.DiscardedCard.card_id).filter_by(game_id=game.id).all()
+    }
+    assert discarded_after == discarded_before  # выход не отправляет карты в биту
     assert game.status == "finished"
-    events = {e.event_type for e in db.query(models.GameEvent).filter_by(game_id=game.id).all()}
-    assert "player_left" in events and "game_finished" in events
+    events = db.query(models.GameEvent).filter_by(game_id=game.id).order_by(models.GameEvent.id).all()
+    assert {"player_left", "game_finished"} <= {e.event_type for e in events}
+    finished = next(e for e in events if e.event_type == "game_finished")
+    assert finished.payload["loser_id"] == users[0].id
+
+    # Карты остались на руках и в прикупе: 32 карты никуда не исчезли.
+    total = (
+        db.query(func.count()).select_from(models.Hand).filter_by(game_id=game.id).scalar()
+        + db.query(func.count()).select_from(models.PileCard).filter_by(game_id=game.id).scalar()
+        + db.query(func.count()).select_from(models.DiscardedCard).filter_by(game_id=game.id).scalar()
+        + (1 if db.get(models.Game, game.id).trump_card_id is not None else 0)
+    )
+    assert total == 32
+
+    # Вышедший — единственный проигравший; остальные получают победу и рейтинг.
+    db.expire_all()
+    leaver = db.get(models.User, users[0].id)
+    winner = db.get(models.User, users[1].id)
+    assert leaver.rating < 1000 and winner.rating > 1000
+    assert db.get(models.UserStats, leaver.id).losses == 1
+    assert db.get(models.UserStats, leaver.id).wins == 0
+    assert db.get(models.UserStats, winner.id).wins == 1
+    assert db.get(models.UserStats, winner.id).losses == 0
+
+
+def test_disconnect_allows_return_within_grace(db):
+    """После перезагрузки игрок возвращается за 15 секунд, партия продолжается."""
+    from app import games as games_module
+
+    users, _, game = make_lobby_with_players(db, seed=10)
+    gs.mark_disconnected(db, game.id, users[0].id)
+    db.expire_all()
+    player = db.get(models.GamePlayer, (game.id, users[0].id))
+    assert player.disconnected_at is not None and player.status == "playing"
+
+    state = games_module.get_state(game.id, db=db, user=users[0])
+    assert state["status"] == "active"
+    db.expire_all()
+    assert db.get(models.GamePlayer, (game.id, users[0].id)).disconnected_at is None
+    assert db.get(models.GamePlayer, (game.id, users[0].id)).status == "playing"
+
+
+def test_disconnect_timeout_finishes_game(db):
+    """Не вернувшийся за 15 секунд игрок проигрывает, партия завершается."""
+    from app import games as games_module
+
+    users, _, game = make_lobby_with_players(db, seed=10)
+    gs.mark_disconnected(db, game.id, users[0].id)
+    player = db.get(models.GamePlayer, (game.id, users[0].id))
+    player.disconnected_at = (
+        datetime.now(timezone.utc).replace(tzinfo=None)
+        - gs.RECONNECT_GRACE
+        - timedelta(seconds=1)
+    )
+    db.flush()
+
+    state = games_module.get_state(game.id, db=db, user=users[0])
+    assert state["status"] == "finished"
+    assert state["loser"] == users[0].username
+    statuses = {p["username"]: p["status"] for p in state["players"]}
+    assert statuses == {users[0].username: "left", users[1].username: "finished"}
+    assert any("не вернулся за 15 секунд" in line for line in state["log"])
+
+    db.expire_all()
+    assert db.get(models.UserStats, users[0].id).losses == 1
+    assert db.get(models.UserStats, users[1].id).wins == 1
+    # Все карты остались на местах: выход по таймауту не удаляет раздачу.
+    assert (
+        db.query(func.count()).select_from(models.Hand).filter_by(game_id=game.id).scalar()
+        + db.query(func.count()).select_from(models.PileCard).filter_by(game_id=game.id).scalar()
+        + db.query(func.count()).select_from(models.DiscardedCard).filter_by(game_id=game.id).scalar()
+        + 1
+    ) == 32
 
 
 def test_moves_forbidden_after_finish(db):
