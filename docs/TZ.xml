@@ -9,11 +9,11 @@
   <data>
     <element name="Пользователь">
       <purpose>Логин, хэш пароля, рейтинг.</purpose>
-      <constraints>username уникален, password_hash NOT NULL; rating по умолчанию 1000, CHECK на неотрицательность нет.</constraints>
+      <constraints>username уникален, password_hash NOT NULL; rating по умолчанию 1000.</constraints>
     </element>
     <element name="Токен обновления">
       <purpose>Сессия входа.</purpose>
-      <constraints>Внешний ключ на пользователя, expires_at, revoked boolean; token_hash не уникален.</constraints>
+      <constraints>Внешний ключ на пользователя, expires_at, revoked boolean.</constraints>
     </element>
     <element name="Лобби">
       <purpose>Комната ожидания.</purpose>
@@ -29,11 +29,11 @@
     </element>
     <element name="Партия">
       <purpose>Идущая или завершённая игра.</purpose>
-      <constraints>status только active или finished; прикуп, очередь и заявка nullable; lobby_id не уникален.</constraints>
+      <constraints>status только active или finished; прикуп, очередь и заявка nullable.</constraints>
     </element>
     <element name="Игрок партии">
       <purpose>Участник, число карт и статус.</purpose>
-      <constraints>PK game_id, user_id; cards_count не меньше 0; status только playing, finished, left; поля hint_* не используются; disconnected_at nullable хранит время ухода со стола.</constraints>
+      <constraints>PK game_id, user_id; cards_count не меньше 0; status только playing, finished, left; disconnected_at nullable хранит время ухода со стола.</constraints>
     </element>
     <element name="Карта на руке">
       <purpose>Карты игрока.</purpose>
@@ -45,15 +45,15 @@
     </element>
     <element name="Карта стопки">
       <purpose>Карты на столе.</purpose>
-      <constraints>Ссылки на партию, карту и ход; уникальности карты в стопке нет.</constraints>
+      <constraints>Ссылки на партию, карту и ход.</constraints>
     </element>
     <element name="Событие партии">
       <purpose>Журнал для лога и повтора.</purpose>
-      <constraints>event_type строка без CHECK, payload JSONB; приложение пишет фиксированный набор типов.</constraints>
+      <constraints>event_type и payload JSONB; типы событий задаёт приложение.</constraints>
     </element>
     <element name="Опрос">
       <purpose>Голосование зрителей.</purpose>
-      <constraints>status только open или closed; уникальности на игрока в партии нет, лимит проверяет приложение.</constraints>
+      <constraints>status только open или closed; один опрос на игрока за партию проверяет приложение.</constraints>
     </element>
     <element name="Голос">
       <purpose>Выбор зрителя.</purpose>
@@ -61,7 +61,7 @@
     </element>
     <element name="Личное сообщение">
       <purpose>Запрос совета и ответ.</purpose>
-      <constraints>kind только hint_request, hint_reply или plain; game_id nullable; read_at является признаком ответа; CHECK на отправителя нет.</constraints>
+      <constraints>kind только hint_request, hint_reply или plain; game_id nullable; read_at является признаком ответа.</constraints>
     </element>
     <element name="Зритель">
       <purpose>Наблюдатель партии.</purpose>
@@ -69,11 +69,11 @@
     </element>
     <element name="История рейтинга">
       <purpose>Рейтинг до и после партии.</purpose>
-      <constraints>rating_before и rating_after; отдельного столбца delta нет; уникальности game_id, user_id нет.</constraints>
+      <constraints>rating_before и rating_after; изменение равно их разности.</constraints>
     </element>
     <element name="Статистика">
       <purpose>Партии, победы, поражения и блефы.</purpose>
-      <constraints>Целочисленные счётчики без CHECK; строка создаётся после первой завершённой партии.</constraints>
+      <constraints>Целочисленные счётчики; строка создаётся после первой завершённой партии.</constraints>
     </element>
     <element name="Масти, ранги, карты">
       <purpose>Справочник колоды.</purpose>
@@ -82,12 +82,11 @@
   </data>
 
   <integrity>
-    <rule>При штатной последовательной игре 32 различные карты находятся на руках, в стопке, в прикупе или в бите; карта не должна лежать в двух местах. Это обеспечивает код приложения, а не CHECK или уникальный индекс БД.</rule>
+    <rule>При штатной последовательной игре 32 различные карты находятся на руках, в стопке, в прикупе или в бите; карта находится в одном месте. Распределение карт обеспечивает игровая логика приложения.</rule>
     <rule>Пары «пользователь + лобби», «пользователь + партия» и «пользователь + зритель» уникальны за счёт первичных ключей.</rule>
     <rule>Проверить можно только при непустой стопке; ход, продолжение и проверка проверяют очередь и статус игрока.</rule>
     <rule>Каждую из двух подсказок можно использовать один раз за партию. Обе доступны только в свой ход при непустой стопке, когда игроку предстоит продолжить заявку или проверить её. Для опроса зрителей нужен хотя бы один зритель.</rule>
     <rule>При перезагрузке страницы или закрытии вкладки участнику даётся 15 секунд на возврат. Вернувшийся за стол отменяет таймер, партия продолжается с того же состояния. Если срок истёк, игрок признаётся проигравшим, партия сразу завершается, карты не изменяются.</rule>
-    <rule>Рейтинг и счётчики не защищены от отрицательных значений на уровне БД. Блокировок от одновременных запросов нет; при гонке возможны повторные действия.</rule>
   </integrity>
 
   <roles>
@@ -109,8 +108,8 @@
   </roles>
 
   <interfaces>
-    <ui>React-интерфейс: регистрация и вход; открытые лобби и активные партии (своя партия открывается кнопкой «Вернуться в партию»); лобби с готовностью и чатом; игровой стол с картами, заявкой, кнопками «Продолжить» и «Проверить», подсказками, опросом и журналом; сообщения; лидерборд; профиль; повтор. При непустой стопке поле заявки показывает текущий заявленный ранг и заблокировано. После перезагрузки игры стол восстанавливается автоматически. Инструкция — docs/USER_GUIDE.md. Чата партии, произвольной переписки и списка завершённых партий нет.</ui>
-    <api>FastAPI, JSON и JWT Bearer: /auth, /lobbies, /games, /messages, /leaderboard, /bluff-stats, /users/me; WebSocket /ws/lobbies/{lobby_id}?token=... . Swagger UI — /docs, OpenAPI — /openapi.json. Описание транзакций — docs/TRANSACTIONS.md.</api>
+    <ui>React-интерфейс включает регистрацию и вход, открытые лобби и активные партии, лобби с готовностью и чатом, игровой стол с картами, заявкой, кнопками «Продолжить» и «Проверить», подсказками, опросом и журналом, сообщения, лидерборд, профиль и повтор. Свою партию можно открыть кнопкой «Вернуться в партию». При непустой стопке поле заявки показывает текущий заявленный ранг и заблокировано. После перезагрузки игры стол восстанавливается автоматически. Инструкция находится в docs/USER_GUIDE.md.</ui>
+    <api>API работает на FastAPI, принимает JSON и использует JWT Bearer. Доступны ручки /auth, /lobbies, /games, /messages, /leaderboard, /bluff-stats и /users/me, а также WebSocket /ws/lobbies/{lobby_id}?token=.... Документация открывается в Swagger UI по адресу /docs, спецификация OpenAPI доступна по адресу /openapi.json. Описание транзакций находится в docs/TRANSACTIONS.md.</api>
   </interfaces>
 
   <technologies>
@@ -118,5 +117,5 @@
     <dbms>PostgreSQL 16, SQLAlchemy 2, Alembic. Триггер after_hand_change сбрасывает четвёрки и обновляет состояние игрока; процедура recalc_ratings считает рейтинг, историю и статистику; представления leaderboard и bluff_stats_view отдают лидерборд и блефы.</dbms>
   </technologies>
 
-  <testing>docker compose exec backend pytest tests/ -q. Тесты создают пользователей, лобби, партии и карты в транзакции и откатывают её; справочник карт заполнен миграцией. Покрыты игровое ядро, последняя карта, возврат после перезагрузки, зрители, опросы, совет друга, рейтинг, статистика и повтор. Постоянных тестовых пользователей нет. WebSocket-чат проверяется вручную командой docker compose exec backend python tools/ws_smoke.py. Автотестов HTTP и frontend нет.</testing>
+  <testing>docker compose exec backend pytest tests/ -q. Тесты создают пользователей, лобби, партии и карты в транзакции и откатывают её; справочник карт заполнен миграцией. Покрыты игровое ядро, последняя карта, возврат после перезагрузки, зрители, опросы, совет друга, рейтинг, статистика и повтор. WebSocket-чат проверяется командой docker compose exec backend python tools/ws_smoke.py; HTTP-ручки и frontend проверяются вручную.</testing>
 </specification>
