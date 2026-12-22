@@ -82,7 +82,7 @@ class Lobby(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
-    max_players: Mapped[int] = mapped_column(Integer, default=6)
+    max_players: Mapped[int] = mapped_column(Integer, default=8)
     status: Mapped[str] = mapped_column(String(20), default="open")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 

@@ -36,7 +36,7 @@ class UserOut(BaseModel):
 # ---------- Лобби ----------
 
 class LobbyCreate(BaseModel):
-    max_players: int = Field(default=6, ge=2, le=8)
+    max_players: int = Field(default=8, ge=2, le=8)
 
 
 class LobbyPlayerOut(BaseModel):

@@ -197,7 +197,7 @@ function LobbyList({ me, error, onError, onOpen, onWatch, onResume, onOpenMessag
     try {
       const lobby = await api("/lobbies", {
         method: "POST",
-        body: JSON.stringify({ max_players: 6 }),
+        body: JSON.stringify({ max_players: 8 }),
       });
       onOpen(lobby.id);
     } catch (e: any) {
